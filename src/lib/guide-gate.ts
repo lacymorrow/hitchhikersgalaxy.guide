@@ -11,7 +11,9 @@
  * rows (LAC-4156): crawler file probes (`humans.txt`, `phpinfo.php.old`,
  * `apple-touch-icon-152x152.png`), Next.js chunk names with hashes,
  * framework/CMS paths (`cgi-bin`, `.well-known`, `server-status`), our own
- * test hits (`test`, `this-should-fail`), and keyboard mashes.
+ * test hits (`test`, `this-should-fail`), and keyboard mashes. LAC-9487 added
+ * directory-submission paths (`submit-tool`, `add-listing`, `get-listed`),
+ * glued dotenv variants (`envprodlocal`), `view-source`, and bare `console`.
  */
 
 import { isBlockedSearchTerm } from "@/lib/guide-blocklist";
@@ -129,8 +131,25 @@ const RESERVED_TERMS = new Set([
 	"client registrations",
 	"wallet",
 	"walletdat",
+	// Real words, but as a whole term they are admin and form paths. Longer
+	// topics ("game console", "add and subtract") still pass.
+	"console",
+	"add",
+	"submit",
+	"view source",
+	"viewsource",
 ]);
 const RESERVED_SHAPE = /^test ?(hello|page|site|file|entry|\d+)$|^(tmp|temp) ?\d+$|^nope\b|\bshould fail\b|\bdoes not exist\b|^wp\b/;
+
+// "Where do I list my product?" paths that directory-spam bots try on every
+// site. Whole term only, so "how to submit a startup" is still a topic.
+const SUBMISSION_PATH_SHAPE =
+	/^(((submit|add) ?((a|an|your|my|new) ){0,2}|list ?(your|my) ?)(startup|tool|product|listing|site|website|url|link|app|project|business|company|directory)s?|get ?(listed|featured))$/;
+
+// `.env.prod.local` and friends after the dots are stripped. Every part after
+// `env` must be a known suffix, so "envy", "envoy", and "environment" pass.
+const DOTENV_SHAPE =
+	/^env(local|prod|production|dev|development|stage|staging|test|testing|example|sample|dist|default|live|remote|www|backup|bak|old|orig|save|swp|tmp|temp|log|rc|\d)+$/;
 
 // Spam, ads, and abuse. Deliberately short: generated entries are about
 // topics, and the AI prompt handles tone. These are the terms that turn the
@@ -168,10 +187,18 @@ export function checkGuideTerm(raw: string): GuideGateResult {
 	}
 
 	const spaced = term.replace(/-/g, " ");
-	if (RESERVED_TERMS.has(spaced) || RESERVED_SHAPE.test(spaced)) {
+	if (
+		RESERVED_TERMS.has(spaced) ||
+		RESERVED_SHAPE.test(spaced) ||
+		SUBMISSION_PATH_SHAPE.test(spaced)
+	) {
 		return { ok: false, reason: "reserved" };
 	}
-	if (NORM_GLUED_FILE.test(term) || NORM_GLUED_FILE.test(spaced)) {
+	if (
+		NORM_GLUED_FILE.test(term) ||
+		NORM_GLUED_FILE.test(spaced) ||
+		DOTENV_SHAPE.test(term.replace(/-/g, ""))
+	) {
 		return { ok: false, reason: "file-or-path" };
 	}
 	if (NORM_HASH.test(term)) return { ok: false, reason: "hash" };

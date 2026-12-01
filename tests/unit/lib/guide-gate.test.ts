@@ -72,6 +72,47 @@ const AUDIT_JUNK_STORED = [
 	"nope-zz-404",
 ];
 
+// Rows prod stored after the gate shipped (LAC-9487), ids 1774-1780, plus the
+// same shapes from the sitemap.
+const SUBMISSION_PROBES = [
+	"submit-startup",
+	"submit-tool",
+	"add-tool",
+	"add-listing",
+	"add",
+	"submit-product",
+	"get-listed",
+	"submit",
+	"Submit Your Startup",
+	"add-a-new-listing",
+	"addtool",
+	"submittool",
+	"list-your-product",
+	"get-featured",
+	"view-source",
+	"view source",
+	"console",
+];
+
+const DOTENV_PROBES = [
+	"envprodlocal",
+	"envdevlocal",
+	"envdevelopmentlocal",
+	"envtestlocal",
+	"env-prod-local",
+	"envlog",
+	"env1",
+	"env2",
+	"envtesting",
+	"envwww",
+	"envtmp",
+	"envswp",
+	"envorig",
+	"envdist",
+	"envrc",
+	"envremote",
+];
+
 const RAW_PROBES = [
 	"humans.txt",
 	"settings.py",
@@ -132,6 +173,29 @@ const LEGIT = [
 	"query",
 	"thai food",
 	"skibidi toilet",
+	// Neighbors of the LAC-9487 rules.
+	"addiction",
+	"addams family",
+	"adhd",
+	"submarine",
+	"startup",
+	"tool",
+	"tool band",
+	"listing",
+	"how to submit a startup",
+	"how to add a tool",
+	"product listing",
+	"add and subtract",
+	"environment",
+	"envy",
+	"envoy",
+	"envelope",
+	"env variables",
+	"open source",
+	"source code",
+	"a room with a view",
+	"game console",
+	"playstation console",
 ];
 
 describe("checkGuideTerm", () => {
@@ -143,6 +207,18 @@ describe("checkGuideTerm", () => {
 
 	it("rejects raw probe and payload shapes", () => {
 		for (const term of RAW_PROBES) {
+			expect(checkGuideTerm(term).ok, term).toBe(false);
+		}
+	});
+
+	it("rejects directory-submission and view-source probes", () => {
+		for (const term of SUBMISSION_PROBES) {
+			expect(checkGuideTerm(term), term).toEqual({ ok: false, reason: "reserved" });
+		}
+	});
+
+	it("rejects dotenv file names with the dots stripped", () => {
+		for (const term of DOTENV_PROBES) {
 			expect(checkGuideTerm(term).ok, term).toBe(false);
 		}
 	});

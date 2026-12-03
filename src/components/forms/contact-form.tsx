@@ -19,7 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { submitContactForm } from "@/server/actions/contact";
-import { type ContactFormData, contactFormSchema } from "@/types/contact";
+import { type ContactFormData, contactFormSchema, HONEYPOT_FIELD } from "@/types/contact";
 
 interface ContactFormProps {
   /** Optional default values for the form */
@@ -38,6 +38,7 @@ export function ContactForm({ defaultValues, onSuccess, className }: ContactForm
       contactInfo: "",
       message: "",
       newsletter: false,
+      [HONEYPOT_FIELD]: "",
       ...defaultValues,
     },
   });
@@ -72,6 +73,23 @@ export function ContactForm({ defaultValues, onSuccess, className }: ContactForm
   return (
     <Form {...form}>
       <form onSubmit={form.handleSubmit(onSubmit)} className={className}>
+        {/*
+          LAC-6012 honeypot. Off-screen, out of the tab order and out of the
+          accessibility tree. The data-* attributes tell password managers to
+          leave it alone: an autofilled decoy would bin a real lead.
+        */}
+        <div aria-hidden="true" className="absolute left-[-9999px] h-px w-px overflow-hidden">
+          <input
+            {...form.register(HONEYPOT_FIELD)}
+            type="text"
+            tabIndex={-1}
+            autoComplete="off"
+            data-1p-ignore
+            data-bwignore
+            data-lpignore="true"
+            data-form-type="other"
+          />
+        </div>
         <div
           className={cn(
             "grid gap-6",

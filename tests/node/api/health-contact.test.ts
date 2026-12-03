@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GET } from "@/app/(app)/api/health/contact/route";
+import { GET, POST } from "@/app/(app)/api/health/contact/route";
 
 const HEALTH_URL = "https://example.com/api/health/contact";
 
@@ -149,5 +149,105 @@ describe("GET /api/health/contact", () => {
       const res = await GET(makeRequest({ token: "wrong" }));
       expect(res.status).toBe(401);
     });
+  });
+});
+
+/**
+ * LAC-5730. The GET checks above all answer "can we send mail". None of them
+ * answered "can this form be abused", which is how uibrary.com relayed a bot
+ * submission on 2026-10-27 while the monitor stayed green. POST is the daily
+ * monitor's abuse assertion.
+ */
+describe("POST /api/health/contact", () => {
+  const originalEnv = { ...process.env };
+
+  const makePost = (body: unknown, token?: string) =>
+    new Request(HEALTH_URL, {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: token ? { "x-healthcheck-token": token } : undefined,
+    });
+
+  beforeEach(() => {
+    process.env.HEALTHCHECK_TOKEN = "s3cret";
+  });
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    vi.restoreAllMocks();
+  });
+
+  it("refuses callers with no token, so it is not a spam-tuning oracle", async () => {
+    const res = await POST(makePost({ name: "a", message: "hello there" }));
+    expect(res.status).toBe(401);
+  });
+
+  it("refuses everyone when HEALTHCHECK_TOKEN is unset, unlike GET", async () => {
+    delete process.env.HEALTHCHECK_TOKEN;
+    const res = await POST(makePost({ name: "a", message: "hello there" }, "s3cret"));
+    expect(res.status).toBe(401);
+  });
+
+  it("rejects the LAC-5633 bot payload", async () => {
+    const res = await POST(
+      makePost(
+        { name: "Nquz Zusbir", contactInfo: "nquzzusbir@gmail.com", message: "5115115958" },
+        "s3cret"
+      )
+    );
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.verdict).toEqual({
+      action: "reject",
+      reason: "no_letters",
+      message: expect.any(String),
+    });
+  });
+
+  it("drops a honeypot-filled payload", async () => {
+    const res = await POST(
+      makePost(
+        { name: "Dana", message: "A real sounding message here", website: "http://spam.example" },
+        "s3cret"
+      )
+    );
+    const body = await res.json();
+
+    expect(body.verdict).toEqual({ action: "drop", reason: "honeypot" });
+  });
+
+  it("allows an ordinary enquiry", async () => {
+    const res = await POST(
+      makePost(
+        {
+          name: "Dana Whitfield",
+          contactInfo: "dana@example.com",
+          message: "Is there a team tier? We need the data table blocks.",
+        },
+        "s3cret"
+      )
+    );
+    const body = await res.json();
+
+    expect(body.verdict).toEqual({ action: "allow" });
+  });
+
+  it("reports the mitigation's shape so a regression is visible in the body", async () => {
+    const res = await POST(makePost({ name: "Dana", message: "hello there friend" }, "s3cret"));
+    const body = await res.json();
+
+    expect(body.mitigation.honeypot_field).toBe("website");
+    expect(body.mitigation.rate_limit.requests).toBeGreaterThan(0);
+    expect(body.mitigation.rate_limit.backend).toBe("memory");
+  });
+
+  it("rejects a body that is not JSON", async () => {
+    const res = await new Request(HEALTH_URL, {
+      method: "POST",
+      body: "not json",
+      headers: { "x-healthcheck-token": "s3cret" },
+    });
+    expect((await POST(res)).status).toBe(400);
   });
 });

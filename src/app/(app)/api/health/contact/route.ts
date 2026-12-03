@@ -1,13 +1,15 @@
+import { rateLimits } from "@/config/rate-limits";
 import { siteConfig } from "@/config/site-config";
+import { assessSubmissionContent, HONEYPOT_FIELD } from "@/server/services/contact-abuse-guard";
 
 /**
  * Contact-form health check (LAC-3572, part of LAC-3570).
  *
  * Verifies the configuration that historically takes the contact form down —
  * a missing/revoked RESEND_API_KEY or a missing from/to address — WITHOUT
- * sending a real email. A daily CI job (see
- * .github/workflows/contact-form-healthcheck.yml) hits this endpoint so the
- * form can't silently break again.
+ * sending a real email. An external monitor (uptime checker or cron) can hit
+ * this endpoint daily so the form can't silently break again. (The original
+ * GitHub Actions cron was removed with the rest of CI in LAC-2242.)
  *
  * The contact form submits via the `submitContactForm` server action, which
  * has no stable REST surface to probe, so this endpoint is the primary
@@ -17,6 +19,15 @@ import { siteConfig } from "@/config/site-config";
  * Optionally gated by HEALTHCHECK_TOKEN: if set, callers must pass ?token=...
  * or an "x-healthcheck-token" header. If unset, the endpoint is open (so
  * monitoring keeps working even before the token exists).
+ *
+ * LAC-5730 adds the other half. Every check above answers "can we send mail";
+ * none of them answered "can this form be abused", so a form relaying bot
+ * spam stayed green all day — and that is exactly what a downstream site did on
+ * 2026-10-27. The POST handler below runs the abuse guard against a supplied
+ * payload and returns its verdict, sending no email, so the daily monitor can
+ * assert the mitigation is still live in prod instead of trusting a
+ * self-report. POST requires HEALTHCHECK_TOKEN unconditionally: an open
+ * endpoint that scores arbitrary payloads is a spam-tuning oracle.
  */
 
 export const dynamic = "force-dynamic";
@@ -112,5 +123,58 @@ export async function GET(request: Request): Promise<Response> {
       // Disable caching so monitors always see live state.
       headers: { "Cache-Control": "no-store, max-age=0" },
     }
+  );
+}
+
+/**
+ * Report the abuse mitigation's shape alongside the verdict. The rate limit is
+ * the one layer a monitor cannot assert from outside — proving it would mean
+ * actually sending six submissions, and the in-memory backend is per-instance
+ * in memory, so a probe would be unreliable anyway. We report its config and
+ * assert the two layers that can be checked honestly.
+ */
+const describeMitigation = () => ({
+  honeypot_field: HONEYPOT_FIELD,
+  rate_limit: {
+    requests: rateLimits.contactForm.requests,
+    duration_seconds: rateLimits.contactForm.duration,
+    backend: process.env.UPSTASH_REDIS_REST_URL ? "redis" : "memory",
+  },
+});
+
+/**
+ * Runs the abuse guard against a submission WITHOUT sending email, so the
+ * daily monitor can prove the mitigation still rejects what it should.
+ *
+ * The monitor asserts three verdicts: the LAC-5633 bot payload rejects with
+ * `no_letters`, a honeypot-filled payload drops, and an ordinary enquiry is
+ * allowed. If any of those flips, the mitigation has regressed.
+ */
+export async function POST(request: Request): Promise<Response> {
+  // Unlike GET, POST is never open: no token configured means no access.
+  if (!process.env.HEALTHCHECK_TOKEN || !isAuthorized(request)) {
+    return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+  }
+
+  let payload: Record<string, unknown>;
+  try {
+    payload = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return Response.json({ ok: false, error: "Body must be JSON" }, { status: 400 });
+  }
+
+  const asString = (value: unknown): string => (typeof value === "string" ? value : "");
+
+  const verdict = asString(payload[HONEYPOT_FIELD]).trim()
+    ? ({ action: "drop", reason: "honeypot" } as const)
+    : assessSubmissionContent({
+        name: asString(payload.name),
+        contactInfo: asString(payload.contactInfo),
+        message: asString(payload.message),
+      });
+
+  return Response.json(
+    { ok: true, mitigation: describeMitigation(), verdict },
+    { status: 200, headers: { "Cache-Control": "no-store, max-age=0" } }
   );
 }

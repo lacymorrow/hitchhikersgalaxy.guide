@@ -1,12 +1,25 @@
 "use server";
 
 import { siteConfig } from "@/config/site-config";
+import { logger } from "@/lib/logger";
 import { resend } from "@/lib/resend";
 import { addContactToAudience } from "@/server/actions/subscribe";
+import { assessSubmissionContent, isHoneypotTripped } from "@/server/services/contact-abuse-guard";
+import { checkContactFormRateLimit, getClientIp } from "@/server/services/contact-rate-limit";
 import { contactFormSchema } from "@/types/contact";
 
 export async function submitContactForm(formData: FormData) {
   try {
+    const ip = await getClientIp();
+
+    // LAC-6012 layer 1. No human fills a field they cannot see, so this is
+    // the one check that lies: report success and bin the message, or bots
+    // learn to leave the field alone. No provider id comes back.
+    if (isHoneypotTripped(formData)) {
+      logger.warn("Contact form blocked", { context: "contact", ip, reason: "honeypot" });
+      return { success: true };
+    }
+
     // Get form data
     const data = {
       name: formData.get("name"),
@@ -17,6 +30,21 @@ export async function submitContactForm(formData: FormData) {
 
     // Validate form data
     const validatedData = contactFormSchema.parse(data);
+
+    // Layer 2. Before the rate limit so a person who fixes their message
+    // does not burn an hourly slot. Every content rule explains itself.
+    const verdict = assessSubmissionContent(validatedData);
+    if (verdict.action === "reject") {
+      logger.warn("Contact form blocked", { context: "contact", ip, reason: verdict.reason });
+      return { success: false, error: verdict.message };
+    }
+
+    // Layer 3.
+    const rateLimit = await checkContactFormRateLimit(ip);
+    if (!rateLimit.allowed) {
+      logger.warn("Contact form blocked", { context: "contact", ip, reason: "rate_limited" });
+      return { success: false, error: rateLimit.error };
+    }
 
     if (!resend) {
       console.warn("Resend client not initialized - RESEND_API_KEY not set");

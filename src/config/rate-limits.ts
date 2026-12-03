@@ -31,6 +31,12 @@ export const rateLimits = {
       duration: 60, // 1 minute
     },
   },
+  // Contact form (LAC-6012). Five an hour per IP: well above any real
+  // person, well below a bot worth stopping.
+  contactForm: {
+    requests: 5,
+    duration: 60 * 60,
+  },
   importPayments: {
     requests: 5,
     duration: 60 * 30,

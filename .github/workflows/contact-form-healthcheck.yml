@@ -1,15 +1,19 @@
 name: Contact form health check
 
 # LAC-3572 (part of LAC-3570): verify the contact form's dependencies every day
-# so it can never silently break again. Two layers:
-#   1. GET /api/health/contact — confirms RESEND_API_KEY is set and still valid
-#      (lightweight authenticated Resend read) and siteConfig email addresses
-#      are configured. Sends no email.
-#   2. GET /contact — confirms the page carrying the form is deployed and
-#      serving 200 on the canonical domain. (The form submits via a Next.js
-#      server action, which has no stable REST route to probe, so the health
-#      endpoint above is the primary layer.)
-# If either fails the job fails, and GitHub emails the repo owner. Add a Slack
+# so it can never silently break again. Updated for LAC-9922: the form now sends
+# through the shared mail service (mail.lacy.sh), so this site's own Resend key no
+# longer governs it. Three layers:
+#   1. GET /api/health/contact — confirms MAIL_SECRET is set and the shared mail
+#      service is reachable. Sends no email.
+#   2. POST /api/health/contact — asks the mail service for its guard verdicts via
+#      dryRun: an ordinary enquiry allowed, a honeypot dropped, a letterless body
+#      rejected. Sends no email. This step existed as a route but was never wired
+#      up here, so until now nothing checked the abuse guard daily.
+#   3. GET /contact — confirms the page carrying the form is deployed and serving
+#      200 on the canonical domain. (The form submits via a Next.js server action,
+#      which has no stable REST route to probe.)
+# If any fails the job fails, and GitHub emails the repo owner. Add a Slack
 # webhook secret (SLACK_WEBHOOK_URL) to also get a chat alert.
 
 on:
@@ -24,7 +28,7 @@ jobs:
       SITE_URL: https://hitchhikersgalaxy.guide
       HEALTHCHECK_TOKEN: ${{ secrets.HEALTHCHECK_TOKEN }}
     steps:
-      - name: Config health check (Resend credentials + email config)
+      - name: Config health check (mail secret + shared service reachable)
         run: |
           echo "GET $SITE_URL/api/health/contact"
           code=$(curl -s -o /tmp/health.json -w "%{http_code}" \
@@ -32,7 +36,7 @@ jobs:
             "$SITE_URL/api/health/contact")
           echo "HTTP $code"; cat /tmp/health.json; echo
           if [ "$code" != "200" ]; then
-            echo "::error::Contact form health check FAILED (HTTP $code). Email provider may be misconfigured."
+            echo "::error::Contact form health check FAILED (HTTP $code). MAIL_SECRET may be unset or mail.lacy.sh may be down."
             exit 1
           fi
           # The site serves 200 HTML for unknown routes (CMS catch-all), so a
@@ -40,6 +44,22 @@ jobs:
           # require the endpoint's JSON body too.
           if ! grep -q '"ok":\s*true' /tmp/health.json; then
             echo "::error::Health endpoint did not return its JSON body — route may not be deployed (catch-all page served instead)."
+            exit 1
+          fi
+
+      - name: Abuse guard check (dry run against the mail service, sends nothing)
+        run: |
+          echo "POST $SITE_URL/api/health/contact"
+          code=$(curl -s -X POST -o /tmp/guard.json -w "%{http_code}" \
+            -H "x-healthcheck-token: $HEALTHCHECK_TOKEN" \
+            "$SITE_URL/api/health/contact")
+          echo "HTTP $code"; cat /tmp/guard.json; echo
+          if [ "$code" != "200" ]; then
+            echo "::error::Abuse guard check FAILED (HTTP $code). The guard may have regressed, or the mail secret is wrong."
+            exit 1
+          fi
+          if ! grep -q '"ok":\s*true' /tmp/guard.json; then
+            echo "::error::Guard probe did not return its JSON body — route may not be deployed."
             exit 1
           fi
 

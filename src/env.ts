@@ -41,7 +41,14 @@ const serverSchema = {
   BETTER_AUTH_BASE_URL: z.string().url().optional(),
   BETTER_AUTH_SECRET: z.string().optional(),
 
-  // Email and Magic login
+  // Shared mail service (LAC-9922). The contact form posts to mail.lacy.sh with this
+  // per-site secret; it is server-only and must never be NEXT_PUBLIC_*.
+  MAIL_SECRET_HITCHHIKERSGALAXY_GUIDE: z.string().optional(),
+  // Override only for a test or a staging mail service.
+  MAIL_SERVICE_URL: z.string().url().optional(),
+
+  // Email and Magic login. RESEND_API_KEY no longer sends the contact form — the mail
+  // service owns that. It is still needed for the newsletter audience and auth email.
   RESEND_API_KEY: z.string().optional(),
   RESEND_AUDIENCE_ID: z.string().optional(),
   RESEND_FROM_EMAIL: z.string().optional(),

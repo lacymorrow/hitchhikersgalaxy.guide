@@ -71,9 +71,11 @@ export const sendViaMailService = async (
     };
   }
 
-  const body = (await response.json().catch(() => null)) as
-    | { ok?: boolean; id?: string; error?: string }
-    | null;
+  const body = (await response.json().catch(() => null)) as {
+    ok?: boolean;
+    id?: string;
+    error?: string;
+  } | null;
 
   if (!response.ok || body?.ok !== true) {
     return { ok: false, error: body?.error ?? GENERIC_FAILURE };

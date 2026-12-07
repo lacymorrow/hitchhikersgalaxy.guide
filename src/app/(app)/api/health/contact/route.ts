@@ -23,8 +23,9 @@ import { HONEYPOT_FIELD } from "@/types/contact";
 
 export const dynamic = "force-dynamic";
 
-const MAIL_SERVICE_HEALTH_URL =
-  `${process.env.MAIL_SERVICE_URL ?? "https://mail.lacy.sh"}/api/health`;
+/** Resolved per request, not at module scope: a module-level read is frozen at import, which
+ *  silently ignores a later override and cannot be exercised by a test. */
+const mailServiceUrl = () => process.env.MAIL_SERVICE_URL ?? "https://mail.lacy.sh";
 
 interface HealthCheck {
   name: string;
@@ -51,7 +52,7 @@ const checkSecret = (): HealthCheck => ({
 /** The service has to be up and answering, or every form on every personal site is down. */
 const checkMailService = async (): Promise<HealthCheck> => {
   try {
-    const response = await fetch(MAIL_SERVICE_HEALTH_URL, { cache: "no-store" });
+    const response = await fetch(`${mailServiceUrl()}/api/health`, { cache: "no-store" });
     if (!response.ok) {
       return {
         name: "mail_service",
@@ -59,7 +60,7 @@ const checkMailService = async (): Promise<HealthCheck> => {
         detail: `mail service unhealthy (HTTP ${response.status})`,
       };
     }
-    return { name: "mail_service", ok: true, detail: `reachable (${MAIL_SERVICE_HEALTH_URL})` };
+    return { name: "mail_service", ok: true, detail: `reachable (${mailServiceUrl()})` };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { name: "mail_service", ok: false, detail: `mail service unreachable: ${message}` };
@@ -160,15 +161,16 @@ const dryRun = async (payload: Record<string, unknown>): Promise<string> => {
   const secret = process.env[MAIL_SECRET_ENV];
   if (!secret) return `${MAIL_SECRET_ENV} not set`;
   try {
-    const response = await fetch(`${process.env.MAIL_SERVICE_URL ?? "https://mail.lacy.sh"}/api/send`, {
+    const response = await fetch(`${mailServiceUrl()}/api/send`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ site: MAIL_SERVICE_SITE_ID, secret, ...payload }),
       cache: "no-store",
     });
-    const body = (await response.json().catch(() => null)) as
-      | { verdict?: string; error?: string }
-      | null;
+    const body = (await response.json().catch(() => null)) as {
+      verdict?: string;
+      error?: string;
+    } | null;
     if (!response.ok) return `HTTP ${response.status}: ${body?.error ?? "unknown"}`;
     return body?.verdict ?? "no verdict in response";
   } catch (error) {

@@ -26,12 +26,17 @@ export async function submitContactForm(formData: FormData) {
   try {
     const ip = await getClientIp();
 
+    // Read off FormData, never through the schema. `get` answers null for an absent field and
+    // the schema's optional string rejects null, so parsing it would turn a submission that
+    // simply omitted the hidden input - a direct post, or a stale cached bundle - into a hard
+    // validation error instead of a message we send.
+    const honeypotValue = formData.get(HONEYPOT_FIELD);
+
     const data = {
       name: formData.get("name"),
       contactInfo: formData.get("contactInfo"),
       message: formData.get("message"),
       newsletter: formData.get("newsletter") === "true",
-      [HONEYPOT_FIELD]: formData.get(HONEYPOT_FIELD),
     };
 
     const validatedData = contactFormSchema.parse(data);
@@ -58,7 +63,7 @@ export async function submitContactForm(formData: FormData) {
       name: validatedData.name,
       email: hasEmail ? contactInfo : siteConfig.email.noreply,
       message,
-      honeypot: typeof data[HONEYPOT_FIELD] === "string" ? data[HONEYPOT_FIELD] : "",
+      honeypot: typeof honeypotValue === "string" ? honeypotValue : "",
       timeOnPageMs,
       ip,
     });

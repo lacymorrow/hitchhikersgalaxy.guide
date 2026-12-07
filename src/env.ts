@@ -47,8 +47,9 @@ const serverSchema = {
   // Override only for a test or a staging mail service.
   MAIL_SERVICE_URL: z.string().url().optional(),
 
-  // Email and Magic login. RESEND_API_KEY no longer sends the contact form — the mail
-  // service owns that. It is still needed for the newsletter audience and auth email.
+  // Email and Magic login. The contact form uses none of these (LAC-9922, LAC-10120); the mail
+  // service owns sending. They stay in the schema only because template auth, waitlist and
+  // sidebar opt-in code reads them, and each of those no-ops when unset. Leave them unset here.
   RESEND_API_KEY: z.string().optional(),
   RESEND_AUDIENCE_ID: z.string().optional(),
   RESEND_FROM_EMAIL: z.string().optional(),

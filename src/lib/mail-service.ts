@@ -16,6 +16,8 @@
  *   exactly the bug this service exists to end (LAC-9707).
  */
 
+import { logger } from "@/lib/logger";
+
 /** Must match the row in lacymorrow/mail `src/config.ts`. */
 export const MAIL_SERVICE_SITE_ID = "hitchhikersgalaxy.guide";
 
@@ -39,7 +41,41 @@ export type MailServiceResult = { ok: true; id?: string } | { ok: false; error: 
 
 type Env = Record<string, string | undefined>;
 
-const GENERIC_FAILURE = "We couldn't send your message. Please try again in a moment.";
+export const GENERIC_FAILURE = "We couldn't send your message. Please try again in a moment.";
+
+/** A hung service must not hold the visitor's server action until the platform limit. */
+export const MAIL_SERVICE_TIMEOUT_MS = 10_000;
+
+/**
+ * What a visitor sees for a 422 content rejection, by the service's `reason`. The first two are
+ * the copy this site showed before the service existed, so a real person who pasted three links
+ * is still told what to change (LAC-10120 F2).
+ */
+const REJECTION_COPY: Record<string, string> = {
+  no_letters: "Could you add a little more detail about what you need?",
+  link_spam: "This form can't take that many links. Tell us in words and we'll follow up.",
+  too_fast: "That was quick. Give it a second look and send it again.",
+};
+
+interface ServiceBody {
+  ok?: boolean;
+  id?: string;
+  error?: string;
+  reason?: string;
+}
+
+/**
+ * Only a 422 with a known reason and a 429 say something a visitor can act on. Everything else
+ * (401, 403, 400, and a 502 that carries Resend's own text, which can name the account owner)
+ * is internal, so it goes to the log and the visitor gets the generic line.
+ */
+const visitorError = (status: number, body: ServiceBody | null): string => {
+  if (status === 422 && body?.reason && REJECTION_COPY[body.reason]) {
+    return REJECTION_COPY[body.reason] as string;
+  }
+  if (status === 429 && body?.error) return body.error;
+  return GENERIC_FAILURE;
+};
 
 export const sendViaMailService = async (
   submission: MailServiceSubmission,
@@ -63,22 +99,23 @@ export const sendViaMailService = async (
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ site: MAIL_SERVICE_SITE_ID, secret, ...submission }),
       cache: "no-store",
+      signal: AbortSignal.timeout(MAIL_SERVICE_TIMEOUT_MS),
     });
   } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof Error ? `${GENERIC_FAILURE}` : GENERIC_FAILURE,
-    };
+    logger.warn("Mail service unreachable", { context: "contact", error });
+    return { ok: false, error: GENERIC_FAILURE };
   }
 
-  const body = (await response.json().catch(() => null)) as {
-    ok?: boolean;
-    id?: string;
-    error?: string;
-  } | null;
+  const body = (await response.json().catch(() => null)) as ServiceBody | null;
 
   if (!response.ok || body?.ok !== true) {
-    return { ok: false, error: body?.error ?? GENERIC_FAILURE };
+    logger.warn("Mail service refused the message", {
+      context: "contact",
+      status: response.status,
+      error: body?.error,
+      reason: body?.reason,
+    });
+    return { ok: false, error: visitorError(response.status, body) };
   }
   return { ok: true, id: body.id };
 };

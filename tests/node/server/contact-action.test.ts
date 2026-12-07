@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -7,7 +9,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  */
 
 const sendViaMailService = vi.fn(async () => ({ ok: true, id: "em_1" }) as const);
-const addContactToAudience = vi.fn();
 
 vi.mock("next/headers", () => ({
   headers: vi.fn(async () => new Headers({ "x-forwarded-for": "203.0.113.50, 10.0.0.1" })),
@@ -16,10 +17,10 @@ vi.mock("@/lib/mail-service", async () => {
   const actual = await vi.importActual<typeof import("@/lib/mail-service")>("@/lib/mail-service");
   return { ...actual, sendViaMailService };
 });
-vi.mock("@/server/actions/subscribe", () => ({ addContactToAudience }));
 
 const { submitContactForm } = await import("@/server/actions/contact");
 const { siteConfig } = await import("@/config/site-config");
+const { GENERIC_FAILURE } = await import("@/lib/mail-service");
 
 const form = (fields: Record<string, string>) => {
   const fd = new FormData();
@@ -30,7 +31,6 @@ const legit = {
   name: "Dana Whitfield",
   contactInfo: "dana@client.co",
   message: "Do you build marketing sites for small law firms?",
-  newsletter: "false",
   timeOnPageMs: "9000",
 };
 const lastCall = () => sendViaMailService.mock.calls[0]?.[0] as unknown as Record<string, unknown>;
@@ -38,7 +38,6 @@ const lastCall = () => sendViaMailService.mock.calls[0]?.[0] as unknown as Recor
 describe("submitContactForm", () => {
   beforeEach(() => {
     sendViaMailService.mockClear();
-    addContactToAudience.mockClear();
     sendViaMailService.mockResolvedValue({ ok: true, id: "em_1" });
   });
 
@@ -60,13 +59,15 @@ describe("submitContactForm", () => {
   it("LAC-9707: a refusal reaches the visitor instead of reading as sent", async () => {
     sendViaMailService.mockResolvedValue({
       ok: false,
-      error: "Resend refused: domain not verified",
+      error: "This form can't take that many links. Tell us in words and we'll follow up.",
     } as never);
 
     const result = await submitContactForm(form(legit));
 
-    expect(result).toEqual({ success: false, error: "Resend refused: domain not verified" });
-    expect(addContactToAudience).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      success: false,
+      error: "This form can't take that many links. Tell us in words and we'll follow up.",
+    });
   });
 
   it("a missing dwell is forwarded as 0 rather than omitted", async () => {
@@ -95,24 +96,24 @@ describe("submitContactForm", () => {
     expect(lastCall().message).toContain("No contact info given.");
   });
 
-  it("the newsletter opt-in only runs for a real address, and never fails a sent message", async () => {
-    await submitContactForm(form({ ...legit, newsletter: "true" }));
-    expect(addContactToAudience).toHaveBeenCalledWith("dana@client.co");
+  it("LAC-10120 F1: a honeypot hit with newsletter ticked subscribes nobody", async () => {
+    // The service fakes a 200 for bots, so anything this action did after a success ran for
+    // every bot, unlimited. The opt-in is gone, so the only outbound call is the service's.
+    const result = await submitContactForm(
+      form({ ...legit, website: "http://spam.example", newsletter: "true" })
+    );
 
-    addContactToAudience.mockClear();
-    await submitContactForm(form({ ...legit, contactInfo: "555-0100", newsletter: "true" }));
-    expect(addContactToAudience).not.toHaveBeenCalled();
-
-    addContactToAudience.mockClear();
-    addContactToAudience.mockRejectedValue(new Error("audience down"));
-    expect(await submitContactForm(form({ ...legit, newsletter: "true" }))).toEqual({
-      success: true,
-    });
+    expect(result).toEqual({ success: true });
+    expect(lastCall().honeypot).toBe("http://spam.example");
+    const source = readFileSync(resolve(process.cwd(), "src/server/actions/contact.ts"), "utf8");
+    expect(source).not.toMatch(/from\s+["'][^"']*(resend|subscribe)/i);
+    expect(source).not.toMatch(/addContactToAudience\(/);
   });
 
   it("a short message is rejected by the schema before any network call", async () => {
     const result = await submitContactForm(form({ ...legit, message: "hi" }));
-    expect(result.success).toBe(false);
+    // LAC-10120 F2: the generic line, never the zod issue dump.
+    expect(result).toEqual({ success: false, error: GENERIC_FAILURE });
     expect(sendViaMailService).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { MAIL_SECRET_ENV, MAIL_SERVICE_SITE_ID, sendViaMailService } from "@/lib/mail-service";
+import {
+  GENERIC_FAILURE,
+  MAIL_SECRET_ENV,
+  MAIL_SERVICE_SITE_ID,
+  sendViaMailService,
+} from "@/lib/mail-service";
 
 /**
  * LAC-9922. The client's only jobs are to authenticate, to forward the three things only this
@@ -42,15 +47,60 @@ describe("sendViaMailService", () => {
       secret: "s3cret",
       ...submission,
     });
+    // LAC-10120 F3: a hung service must not hold the visitor's action until the platform limit.
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it("LAC-9707: a refusal is a failure, with the service's own words", async () => {
+  it("LAC-9707: a refusal is a failure", async () => {
     const result = await sendViaMailService(
       submission,
       env,
       reply(502, { ok: false, error: "Resend refused: domain not verified" })
     );
-    expect(result).toEqual({ ok: false, error: "Resend refused: domain not verified" });
+    expect(result.ok).toBe(false);
+  });
+
+  it("LAC-10120 F2: internal service text never reaches a visitor", async () => {
+    // A 502 carries Resend's own message, which can name the account owner; 401/403/400 are
+    // internals. All of them read as the generic line.
+    for (const [status, error] of [
+      [502, "You can only send testing emails to your own email address (owner@example.org)"],
+      [401, "Unauthorized"],
+      [403, "Server-to-server only"],
+      [400, "timeOnPageMs (number) and ip are required"],
+      [422, "Name, a valid email and a message are required"],
+    ] as const) {
+      const result = await sendViaMailService(submission, env, reply(status, { ok: false, error }));
+      expect(result).toEqual({ ok: false, error: GENERIC_FAILURE });
+    }
+  });
+
+  it("LAC-10120 F2: a content rejection tells a person what to change", async () => {
+    const rejected = (reason: string) =>
+      sendViaMailService(
+        submission,
+        env,
+        reply(422, { ok: false, error: "Message rejected", reason })
+      );
+    expect(await rejected("link_spam")).toEqual({
+      ok: false,
+      error: "This form can't take that many links. Tell us in words and we'll follow up.",
+    });
+    expect(await rejected("no_letters")).toEqual({
+      ok: false,
+      error: "Could you add a little more detail about what you need?",
+    });
+    expect((await rejected("too_fast")).error).not.toBe(GENERIC_FAILURE);
+    expect(await rejected("something_new")).toEqual({ ok: false, error: GENERIC_FAILURE });
+  });
+
+  it("a rate limit passes the service's wording through", async () => {
+    const result = await sendViaMailService(
+      submission,
+      env,
+      reply(429, { ok: false, error: "Too many messages. Try again later." })
+    );
+    expect(result).toEqual({ ok: false, error: "Too many messages. Try again later." });
   });
 
   it("a 200 that is not ok:true is still a failure", async () => {
@@ -60,7 +110,7 @@ describe("sendViaMailService", () => {
       env,
       reply(200, { ok: false, error: "no" })
     );
-    expect(result).toEqual({ ok: false, error: "no" });
+    expect(result).toEqual({ ok: false, error: GENERIC_FAILURE });
   });
 
   it("a honeypot fake success is passed through as success", async () => {
@@ -88,7 +138,21 @@ describe("sendViaMailService", () => {
     const boom = (async () => {
       throw new Error("ECONNREFUSED");
     }) as unknown as typeof fetch;
-    expect((await sendViaMailService(submission, env, boom)).ok).toBe(false);
+    expect(await sendViaMailService(submission, env, boom)).toEqual({
+      ok: false,
+      error: GENERIC_FAILURE,
+    });
+  });
+
+  it("LAC-10120 F3: a timed-out fetch is the generic failure", async () => {
+    const hung = (async (_u: string, i: RequestInit) => {
+      i.signal?.throwIfAborted();
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    }) as unknown as typeof fetch;
+    expect(await sendViaMailService(submission, env, hung)).toEqual({
+      ok: false,
+      error: GENERIC_FAILURE,
+    });
   });
 
   it("unparseable JSON is a failure", async () => {

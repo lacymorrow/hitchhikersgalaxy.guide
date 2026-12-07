@@ -6,11 +6,9 @@ import { useRef } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Form,
   FormControl,
-  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -45,7 +43,6 @@ export function ContactForm({ defaultValues, onSuccess, className }: ContactForm
       name: "",
       contactInfo: "",
       message: "",
-      newsletter: false,
       [HONEYPOT_FIELD]: "",
       ...defaultValues,
     },
@@ -164,29 +161,6 @@ export function ContactForm({ defaultValues, onSuccess, className }: ContactForm
                   />
                 </FormControl>
                 <FormMessage />
-              </FormItem>
-            )}
-          />
-
-          {/* Newsletter Opt-in */}
-          <FormField
-            control={form.control}
-            name="newsletter"
-            render={({ field }) => (
-              <FormItem className="flex flex-row items-start gap-x-3 gap-y-0">
-                <FormControl>
-                  <Checkbox
-                    checked={field.value}
-                    onCheckedChange={field.onChange}
-                    disabled={form.formState.isSubmitting}
-                  />
-                </FormControl>
-                <div className="space-y-1 leading-none">
-                  <FormLabel>Stay Updated</FormLabel>
-                  <FormDescription>
-                    Receive occasional updates about new features and announcements.
-                  </FormDescription>
-                </div>
               </FormItem>
             )}
           />

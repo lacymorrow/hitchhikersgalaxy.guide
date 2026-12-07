@@ -1,4 +1,4 @@
-import { MAIL_SECRET_ENV, MAIL_SERVICE_SITE_ID } from "@/lib/mail-service";
+import { MAIL_SECRET_ENV, MAIL_SERVICE_SITE_ID, MAIL_SERVICE_TIMEOUT_MS } from "@/lib/mail-service";
 import { HONEYPOT_FIELD } from "@/types/contact";
 
 /**
@@ -9,10 +9,9 @@ import { HONEYPOT_FIELD } from "@/types/contact";
  * MAIL_SECRET, or the shared mail service being unreachable. Those are what this checks, without
  * sending an email.
  *
- * The previous version probed this site's Resend key. Leaving that in place would have been worse
- * than deleting the check: the key is still set here for the newsletter audience, so the probe
- * would have gone on reporting a healthy contact form long after the form stopped depending on
- * it. A check that cannot fail for the right reason is not monitoring.
+ * The previous version probed this site's Resend key. The form no longer depends on it, so that
+ * probe would have gone on reporting a healthy contact form for the wrong reason. A check that
+ * cannot fail for the right reason is not monitoring.
  *
  * A daily CI job (.github/workflows/contact-form-healthcheck.yml) hits this endpoint.
  *
@@ -52,7 +51,10 @@ const checkSecret = (): HealthCheck => ({
 /** The service has to be up and answering, or every form on every personal site is down. */
 const checkMailService = async (): Promise<HealthCheck> => {
   try {
-    const response = await fetch(`${mailServiceUrl()}/api/health`, { cache: "no-store" });
+    const response = await fetch(`${mailServiceUrl()}/api/health`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(MAIL_SERVICE_TIMEOUT_MS),
+    });
     if (!response.ok) {
       return {
         name: "mail_service",
@@ -166,6 +168,7 @@ const dryRun = async (payload: Record<string, unknown>): Promise<string> => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ site: MAIL_SERVICE_SITE_ID, secret, ...payload }),
       cache: "no-store",
+      signal: AbortSignal.timeout(MAIL_SERVICE_TIMEOUT_MS),
     });
     const body = (await response.json().catch(() => null)) as {
       verdict?: string;

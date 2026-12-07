@@ -3,8 +3,7 @@
 import { siteConfig } from "@/config/site-config";
 import { getClientIp } from "@/lib/client-ip";
 import { logger } from "@/lib/logger";
-import { sendViaMailService } from "@/lib/mail-service";
-import { addContactToAudience } from "@/server/actions/subscribe";
+import { GENERIC_FAILURE, sendViaMailService } from "@/lib/mail-service";
 import { contactFormSchema, HONEYPOT_FIELD } from "@/types/contact";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -36,7 +35,6 @@ export async function submitContactForm(formData: FormData) {
       name: formData.get("name"),
       contactInfo: formData.get("contactInfo"),
       message: formData.get("message"),
-      newsletter: formData.get("newsletter") === "true",
     };
 
     const validatedData = contactFormSchema.parse(data);
@@ -69,27 +67,19 @@ export async function submitContactForm(formData: FormData) {
     });
 
     if (!result.ok) {
-      logger.warn("Contact form not sent", { context: "contact", ip, error: result.error });
+      // `result.error` is already visitor-safe: mail-service maps by status and logs the raw
+      // service text itself (LAC-10120 F2).
       return { success: false, error: result.error };
     }
 
-    // Audience membership is not mail, so it stays here. It is the one reason this site still
-    // needs its own Resend key (see LAC-9265).
-    if (validatedData.newsletter && hasEmail) {
-      try {
-        await addContactToAudience(contactInfo);
-      } catch (error) {
-        logger.error("Contact form newsletter opt-in failed", { context: "contact", error });
-        // A failed opt-in must not fail a delivered message.
-      }
-    }
-
+    // No newsletter opt-in here any more (LAC-10120 F4). It was the only reason this site held a
+    // full-access Resend key, and on a honeypot hit it subscribed whatever address a bot supplied,
+    // unlimited, because the service answers bots with a fake success (F1).
     return { success: true };
   } catch (error) {
+    // A zod failure here is a JSON dump and anything else is an internal message. Neither is
+    // for a visitor; the client-side schema already shows field errors to a real person.
     logger.error("Contact form submission failed", { context: "contact", error });
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : "Failed to send message",
-    };
+    return { success: false, error: GENERIC_FAILURE };
   }
 }

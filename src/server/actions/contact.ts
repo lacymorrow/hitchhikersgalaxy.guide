@@ -1,88 +1,87 @@
 "use server";
 
 import { siteConfig } from "@/config/site-config";
+import { getClientIp } from "@/lib/client-ip";
 import { logger } from "@/lib/logger";
-import { resend } from "@/lib/resend";
+import { sendViaMailService } from "@/lib/mail-service";
 import { addContactToAudience } from "@/server/actions/subscribe";
-import { assessSubmissionContent, isHoneypotTripped } from "@/server/services/contact-abuse-guard";
-import { checkContactFormRateLimit, getClientIp } from "@/server/services/contact-rate-limit";
-import { contactFormSchema } from "@/types/contact";
+import { contactFormSchema, HONEYPOT_FIELD } from "@/types/contact";
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Contact form submission (LAC-9922).
+ *
+ * All of the sending, the honeypot, the content rules, the per-visitor rate limit and the test
+ * sentinel now live in the shared mail service. This action's whole job is to collect the three
+ * things only a site server can know — the visitor's IP, the dwell time the browser measured, and
+ * the hidden field's value — forward them, and show the visitor whatever comes back.
+ *
+ * It does not interpret the verdict. A honeypot trip comes back as a plain success because the
+ * service lies to bots on purpose; a content rejection comes back with a sentence the visitor can
+ * act on. Both arrive here as an ordinary result, which is the point: there is one copy of those
+ * rules in the company now, not fourteen.
+ */
 export async function submitContactForm(formData: FormData) {
   try {
     const ip = await getClientIp();
 
-    // LAC-6012 layer 1. No human fills a field they cannot see, so this is
-    // the one check that lies: report success and bin the message, or bots
-    // learn to leave the field alone. No provider id comes back.
-    if (isHoneypotTripped(formData)) {
-      logger.warn("Contact form blocked", { context: "contact", ip, reason: "honeypot" });
-      return { success: true };
-    }
-
-    // Get form data
     const data = {
       name: formData.get("name"),
       contactInfo: formData.get("contactInfo"),
       message: formData.get("message"),
       newsletter: formData.get("newsletter") === "true",
+      [HONEYPOT_FIELD]: formData.get(HONEYPOT_FIELD),
     };
 
-    // Validate form data
     const validatedData = contactFormSchema.parse(data);
 
-    // Layer 2. Before the rate limit so a person who fixes their message
-    // does not burn an hourly slot. Every content rule explains itself.
-    const verdict = assessSubmissionContent(validatedData);
-    if (verdict.action === "reject") {
-      logger.warn("Contact form blocked", { context: "contact", ip, reason: verdict.reason });
-      return { success: false, error: verdict.message };
-    }
+    const rawTimeOnPage = Number(formData.get("timeOnPageMs"));
+    const timeOnPageMs = Number.isFinite(rawTimeOnPage) ? rawTimeOnPage : 0;
 
-    // Layer 3.
-    const rateLimit = await checkContactFormRateLimit(ip);
-    if (!rateLimit.allowed) {
-      logger.warn("Contact form blocked", { context: "contact", ip, reason: "rate_limited" });
-      return { success: false, error: rateLimit.error };
-    }
+    // The field is "email or phone number, optional", so a real enquiry can arrive with a phone
+    // number or with nothing at all, and those have always been delivered. The service requires a
+    // valid address because it reply-to's the visitor. So when we have no address we reply-to the
+    // site's own noreply and keep whatever they did give us in the body, where a person reading
+    // the mail will see it. Nothing a visitor can send gets dropped by this.
+    const contactInfo = validatedData.contactInfo?.trim() ?? "";
+    const hasEmail = EMAIL_PATTERN.test(contactInfo);
+    const message = hasEmail
+      ? validatedData.message
+      : [
+          validatedData.message,
+          "",
+          contactInfo ? `Contact info given: ${contactInfo}` : "No contact info given.",
+        ].join("\n");
 
-    if (!resend) {
-      console.warn("Resend client not initialized - RESEND_API_KEY not set");
-      return { success: false, error: "Email service not configured" };
-    }
-
-    // Send email
-    const result = await resend.emails.send({
-      from: `Contact Form <${siteConfig.email.noreply}>`,
-      to: [siteConfig.email.support],
-      subject: `New Contact Form Submission — ${siteConfig.name}`,
-      replyTo: validatedData.contactInfo,
-      html: `
-                <h2>New Contact Form Submission</h2>
-                <p><strong>From:</strong> ${validatedData.name}</p>
-                ${validatedData.contactInfo ? `<p><strong>Contact:</strong> ${validatedData.contactInfo}</p>` : ""}
-                <p><strong>Message:</strong></p>
-                <p>${validatedData.message.replace(/\n/g, "<br>")}</p>
-                <p><strong>Newsletter:</strong> ${validatedData.newsletter ? "Yes" : "No"}</p>
-            `,
+    const result = await sendViaMailService({
+      name: validatedData.name,
+      email: hasEmail ? contactInfo : siteConfig.email.noreply,
+      message,
+      honeypot: typeof data[HONEYPOT_FIELD] === "string" ? data[HONEYPOT_FIELD] : "",
+      timeOnPageMs,
+      ip,
     });
 
-    // Handle newsletter subscription if requested
-    if (validatedData.newsletter && validatedData.contactInfo?.includes("@")) {
+    if (!result.ok) {
+      logger.warn("Contact form not sent", { context: "contact", ip, error: result.error });
+      return { success: false, error: result.error };
+    }
+
+    // Audience membership is not mail, so it stays here. It is the one reason this site still
+    // needs its own Resend key (see LAC-9265).
+    if (validatedData.newsletter && hasEmail) {
       try {
-        await addContactToAudience(validatedData.contactInfo);
+        await addContactToAudience(contactInfo);
       } catch (error) {
-        console.error("Error subscribing to newsletter:", error);
-        // Don't fail the whole request if newsletter subscription fails
+        logger.error("Contact form newsletter opt-in failed", { context: "contact", error });
+        // A failed opt-in must not fail a delivered message.
       }
     }
 
-    return {
-      success: true,
-      data: result,
-    };
+    return { success: true };
   } catch (error) {
-    console.error("Error submitting contact form:", error);
+    logger.error("Contact form submission failed", { context: "contact", error });
     return {
       success: false,
       error: error instanceof Error ? error.message : "Failed to send message",

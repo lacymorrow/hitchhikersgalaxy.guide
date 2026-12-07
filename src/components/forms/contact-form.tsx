@@ -2,6 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2 } from "lucide-react";
+import { useRef } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -31,6 +32,13 @@ interface ContactFormProps {
 }
 
 export function ContactForm({ defaultValues, onSuccess, className }: ContactFormProps) {
+  /**
+   * When this form first rendered. The mail service needs a dwell time and only the browser can
+   * measure one (LAC-9922); a missing value is a 400, not a silent pass. A ref, not state, so
+   * reading it never re-renders and typing never resets it.
+   */
+  const mountedAt = useRef(Date.now());
+
   const form = useForm<ContactFormData>({
     resolver: zodResolver(contactFormSchema),
     defaultValues: {
@@ -49,6 +57,7 @@ export function ContactForm({ defaultValues, onSuccess, className }: ContactForm
       for (const [key, value] of Object.entries(data)) {
         formData.append(key, value?.toString() ?? "");
       }
+      formData.append("timeOnPageMs", String(Date.now() - mountedAt.current));
 
       const result = await submitContactForm(formData);
 

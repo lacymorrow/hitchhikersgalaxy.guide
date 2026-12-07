@@ -2,14 +2,13 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2 } from "lucide-react";
+import { useRef } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Form,
   FormControl,
-  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -31,13 +30,19 @@ interface ContactFormProps {
 }
 
 export function ContactForm({ defaultValues, onSuccess, className }: ContactFormProps) {
+  /**
+   * When this form first rendered. The mail service needs a dwell time and only the browser can
+   * measure one (LAC-9922); a missing value is a 400, not a silent pass. A ref, not state, so
+   * reading it never re-renders and typing never resets it.
+   */
+  const mountedAt = useRef(Date.now());
+
   const form = useForm<ContactFormData>({
     resolver: zodResolver(contactFormSchema),
     defaultValues: {
       name: "",
       contactInfo: "",
       message: "",
-      newsletter: false,
       [HONEYPOT_FIELD]: "",
       ...defaultValues,
     },
@@ -49,6 +54,7 @@ export function ContactForm({ defaultValues, onSuccess, className }: ContactForm
       for (const [key, value] of Object.entries(data)) {
         formData.append(key, value?.toString() ?? "");
       }
+      formData.append("timeOnPageMs", String(Date.now() - mountedAt.current));
 
       const result = await submitContactForm(formData);
 
@@ -155,29 +161,6 @@ export function ContactForm({ defaultValues, onSuccess, className }: ContactForm
                   />
                 </FormControl>
                 <FormMessage />
-              </FormItem>
-            )}
-          />
-
-          {/* Newsletter Opt-in */}
-          <FormField
-            control={form.control}
-            name="newsletter"
-            render={({ field }) => (
-              <FormItem className="flex flex-row items-start gap-x-3 gap-y-0">
-                <FormControl>
-                  <Checkbox
-                    checked={field.value}
-                    onCheckedChange={field.onChange}
-                    disabled={form.formState.isSubmitting}
-                  />
-                </FormControl>
-                <div className="space-y-1 leading-none">
-                  <FormLabel>Stay Updated</FormLabel>
-                  <FormDescription>
-                    Receive occasional updates about new features and announcements.
-                  </FormDescription>
-                </div>
               </FormItem>
             )}
           />

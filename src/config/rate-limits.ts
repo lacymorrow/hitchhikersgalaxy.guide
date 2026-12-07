@@ -31,12 +31,9 @@ export const rateLimits = {
       duration: 60, // 1 minute
     },
   },
-  // Contact form (LAC-6012). Five an hour per IP: well above any real
-  // person, well below a bot worth stopping.
-  contactForm: {
-    requests: 5,
-    duration: 60 * 60,
-  },
+  // No contactForm entry: the contact form's rate limit moved to the shared mail service
+  // with the rest of its sending (LAC-9922). Leaving a dead key here would have read like
+  // a local limiter that no longer exists.
   importPayments: {
     requests: 5,
     duration: 60 * 30,

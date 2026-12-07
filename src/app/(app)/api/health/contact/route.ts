@@ -1,38 +1,30 @@
-import { rateLimits } from "@/config/rate-limits";
-import { siteConfig } from "@/config/site-config";
-import { assessSubmissionContent, HONEYPOT_FIELD } from "@/server/services/contact-abuse-guard";
+import { MAIL_SECRET_ENV, MAIL_SERVICE_SITE_ID, MAIL_SERVICE_TIMEOUT_MS } from "@/lib/mail-service";
+import { HONEYPOT_FIELD } from "@/types/contact";
 
 /**
- * Contact-form health check (LAC-3572, part of LAC-3570).
+ * Contact-form health check (LAC-3572, part of LAC-3570; rewritten for LAC-9922).
  *
- * Verifies the configuration that historically takes the contact form down —
- * a missing/revoked RESEND_API_KEY or a missing from/to address — WITHOUT
- * sending a real email. An external monitor (uptime checker or cron) can hit
- * this endpoint daily so the form can't silently break again. (The original
- * GitHub Actions cron was removed with the rest of CI in LAC-2242.)
+ * This form no longer sends its own mail, so the thing that used to take it down — a missing or
+ * revoked RESEND_API_KEY here — cannot any more. What can take it down now is a missing
+ * MAIL_SECRET, or the shared mail service being unreachable. Those are what this checks, without
+ * sending an email.
  *
- * The contact form submits via the `submitContactForm` server action, which
- * has no stable REST surface to probe, so this endpoint is the primary
- * monitoring layer: it validates the same inputs the action depends on
- * (Resend credentials + siteConfig.email addresses).
+ * The previous version probed this site's Resend key. The form no longer depends on it, so that
+ * probe would have gone on reporting a healthy contact form for the wrong reason. A check that
+ * cannot fail for the right reason is not monitoring.
  *
- * Optionally gated by HEALTHCHECK_TOKEN: if set, callers must pass ?token=...
- * or an "x-healthcheck-token" header. If unset, the endpoint is open (so
- * monitoring keeps working even before the token exists).
+ * A daily CI job (.github/workflows/contact-form-healthcheck.yml) hits this endpoint.
  *
- * LAC-5730 adds the other half. Every check above answers "can we send mail";
- * none of them answered "can this form be abused", so a form relaying bot
- * spam stayed green all day — and that is exactly what a downstream site did on
- * 2026-10-27. The POST handler below runs the abuse guard against a supplied
- * payload and returns its verdict, sending no email, so the daily monitor can
- * assert the mitigation is still live in prod instead of trusting a
- * self-report. POST requires HEALTHCHECK_TOKEN unconditionally: an open
- * endpoint that scores arbitrary payloads is a spam-tuning oracle.
+ * Optionally gated by HEALTHCHECK_TOKEN: if set, callers must pass ?token=... or an
+ * "x-healthcheck-token" header. If unset, the endpoint is open (so monitoring keeps working even
+ * before the token exists).
  */
 
 export const dynamic = "force-dynamic";
 
-const RESEND_DOMAINS_URL = "https://api.resend.com/domains";
+/** Resolved per request, not at module scope: a module-level read is frozen at import, which
+ *  silently ignores a later override and cannot be exercised by a test. */
+const mailServiceUrl = () => process.env.MAIL_SERVICE_URL ?? "https://mail.lacy.sh";
 
 interface HealthCheck {
   name: string;
@@ -48,49 +40,32 @@ const isAuthorized = (request: Request): boolean => {
   return provided === expected;
 };
 
-/**
- * Confirms the Resend API key is present AND actually valid, by making a
- * lightweight authenticated read (listing domains). No email is sent.
- */
-const checkResend = async (): Promise<HealthCheck> => {
-  const key = process.env.RESEND_API_KEY;
-  if (!key) {
-    return { name: "resend_api_key", ok: false, detail: "RESEND_API_KEY not set" };
-  }
+/** The one credential this form still needs. Presence only: proving it is the *right* secret
+ *  would mean a real send, and the dry-run probe below does that job instead. */
+const checkSecret = (): HealthCheck => ({
+  name: "mail_secret",
+  ok: Boolean(process.env[MAIL_SECRET_ENV]),
+  detail: process.env[MAIL_SECRET_ENV] ? "set" : `${MAIL_SECRET_ENV} not set`,
+});
 
+/** The service has to be up and answering, or every form on every personal site is down. */
+const checkMailService = async (): Promise<HealthCheck> => {
   try {
-    const response = await fetch(RESEND_DOMAINS_URL, {
-      headers: { Authorization: `Bearer ${key}` },
+    const response = await fetch(`${mailServiceUrl()}/api/health`, {
       cache: "no-store",
+      signal: AbortSignal.timeout(MAIL_SERVICE_TIMEOUT_MS),
     });
     if (!response.ok) {
-      // Sending-only keys can't list domains, but the rejection proves the
-      // key authenticated — Resend names it "restricted_api_key". That key
-      // still sends mail, so the form is healthy.
-      const body = (await response.json().catch(() => null)) as {
-        name?: string;
-        message?: string;
-      } | null;
-      if (body?.name === "restricted_api_key" || body?.message?.includes("restricted")) {
-        return { name: "resend_api_key", ok: true, detail: "valid (sending-only key)" };
-      }
-      if (response.status === 400 || response.status === 401 || response.status === 403) {
-        return {
-          name: "resend_api_key",
-          ok: false,
-          detail: `Resend rejected key (HTTP ${response.status}): ${body?.message ?? "unknown"}`,
-        };
-      }
       return {
-        name: "resend_api_key",
+        name: "mail_service",
         ok: false,
-        detail: `Resend API unhealthy (HTTP ${response.status})`,
+        detail: `mail service unhealthy (HTTP ${response.status})`,
       };
     }
-    return { name: "resend_api_key", ok: true, detail: "valid" };
+    return { name: "mail_service", ok: true, detail: `reachable (${mailServiceUrl()})` };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { name: "resend_api_key", ok: false, detail: `Resend request failed: ${message}` };
+    return { name: "mail_service", ok: false, detail: `mail service unreachable: ${message}` };
   }
 };
 
@@ -100,19 +75,9 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const checks: HealthCheck[] = [
-    // The server action sends to siteConfig.email.support from .noreply —
-    // both must be non-empty for delivery to work.
-    {
-      name: "support_email",
-      ok: Boolean(siteConfig.email?.support),
-      detail: siteConfig.email?.support ? "set" : "siteConfig.email.support not set",
-    },
-    {
-      name: "noreply_email",
-      ok: Boolean(siteConfig.email?.noreply),
-      detail: siteConfig.email?.noreply ? "set" : "siteConfig.email.noreply not set",
-    },
-    await checkResend(),
+    { name: "site_id", ok: true, detail: MAIL_SERVICE_SITE_ID },
+    checkSecret(),
+    await checkMailService(),
   ];
 
   const ok = checks.every((check) => check.ok);
@@ -127,28 +92,17 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 /**
- * Report the abuse mitigation's shape alongside the verdict. The rate limit is
- * the one layer a monitor cannot assert from outside — proving it would mean
- * actually sending six submissions, and the in-memory backend is per-instance
- * in memory, so a probe would be unreliable anyway. We report its config and
- * assert the two layers that can be checked honestly.
- */
-const describeMitigation = () => ({
-  honeypot_field: HONEYPOT_FIELD,
-  rate_limit: {
-    requests: rateLimits.contactForm.requests,
-    duration_seconds: rateLimits.contactForm.duration,
-    backend: process.env.UPSTASH_REDIS_REST_URL ? "redis" : "memory",
-  },
-});
-
-/**
- * Runs the abuse guard against a submission WITHOUT sending email, so the
- * daily monitor can prove the mitigation still rejects what it should.
+ * Assert the abuse guard still rejects what it should, without sending email.
  *
- * The monitor asserts three verdicts: the LAC-5633 bot payload rejects with
- * `no_letters`, a honeypot-filled payload drops, and an ordinary enquiry is
- * allowed. If any of those flips, the mitigation has regressed.
+ * The guard moved to the mail service, so this no longer runs rules locally — it asks the service
+ * for its verdict with `dryRun`, which reports the true answer including the honeypot drop that
+ * the live path hides behind a fake success. Three verdicts are asserted: the LAC-5633 bot payload
+ * must reject, a honeypot-filled payload must drop, and an ordinary enquiry must be allowed. If
+ * any of those flips, the mitigation has regressed — for every personal site at once, not just
+ * this one.
+ *
+ * It also proves the secret is the *right* one, which GET deliberately does not: a dry run is a
+ * fully authenticated call, so a wrong secret comes back 401.
  */
 export async function POST(request: Request): Promise<Response> {
   // Unlike GET, POST is never open: no token configured means no access.
@@ -156,25 +110,73 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
-  let payload: Record<string, unknown>;
-  try {
-    payload = (await request.json()) as Record<string, unknown>;
-  } catch {
-    return Response.json({ ok: false, error: "Body must be JSON" }, { status: 400 });
+  const probeIp = "203.0.113.1"; // RFC 5737 documentation range, never a visitor.
+  const base = {
+    name: "Health Probe",
+    email: "probe@example.com",
+    timeOnPageMs: 60_000,
+    ip: probeIp,
+    dryRun: true as const,
+  };
+
+  const cases: { name: string; expect: string; payload: Record<string, unknown> }[] = [
+    {
+      name: "ordinary_enquiry_allowed",
+      expect: "allow",
+      payload: { ...base, message: "Do you build marketing sites for small law firms?" },
+    },
+    {
+      name: "honeypot_dropped",
+      expect: "honeypot",
+      payload: {
+        ...base,
+        message: "Do you build marketing sites for small law firms?",
+        honeypot: "http://spam.example",
+      },
+    },
+    {
+      name: "letterless_body_rejected",
+      expect: "no_letters",
+      payload: { ...base, message: "5115115958" },
+    },
+  ];
+
+  const checks: HealthCheck[] = [];
+  for (const probe of cases) {
+    const verdict = await dryRun(probe.payload);
+    checks.push({
+      name: probe.name,
+      ok: verdict === probe.expect,
+      detail: verdict === probe.expect ? verdict : `expected ${probe.expect}, got ${verdict}`,
+    });
   }
 
-  const asString = (value: unknown): string => (typeof value === "string" ? value : "");
-
-  const verdict = asString(payload[HONEYPOT_FIELD]).trim()
-    ? ({ action: "drop", reason: "honeypot" } as const)
-    : assessSubmissionContent({
-        name: asString(payload.name),
-        contactInfo: asString(payload.contactInfo),
-        message: asString(payload.message),
-      });
-
+  const ok = checks.every((check) => check.ok);
   return Response.json(
-    { ok: true, mitigation: describeMitigation(), verdict },
-    { status: 200, headers: { "Cache-Control": "no-store, max-age=0" } }
+    { ok, honeypot_field: HONEYPOT_FIELD, site: MAIL_SERVICE_SITE_ID, checks },
+    { status: ok ? 200 : 503, headers: { "Cache-Control": "no-store, max-age=0" } }
   );
 }
+
+/** Returns the service's verdict string, or a reason it could not be read. */
+const dryRun = async (payload: Record<string, unknown>): Promise<string> => {
+  const secret = process.env[MAIL_SECRET_ENV];
+  if (!secret) return `${MAIL_SECRET_ENV} not set`;
+  try {
+    const response = await fetch(`${mailServiceUrl()}/api/send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ site: MAIL_SERVICE_SITE_ID, secret, ...payload }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(MAIL_SERVICE_TIMEOUT_MS),
+    });
+    const body = (await response.json().catch(() => null)) as {
+      verdict?: string;
+      error?: string;
+    } | null;
+    if (!response.ok) return `HTTP ${response.status}: ${body?.error ?? "unknown"}`;
+    return body?.verdict ?? "no verdict in response";
+  } catch (error) {
+    return `request failed: ${error instanceof Error ? error.message : String(error)}`;
+  }
+};

@@ -7,7 +7,6 @@ export const contactFormSchema = z.object({
   name: z.string().min(2, "Name must be at least 2 characters"),
   contactInfo: z.string().optional(),
   message: z.string().min(10, "Message must be at least 10 characters"),
-  newsletter: z.boolean(),
   /**
    * Honeypot. Hidden from people, so a value means a bot filled it. On the
    * schema only because the form serialises its values into FormData; the

@@ -178,7 +178,7 @@
     "ansi-escape-sequences": "^6.2.4",
     "ansi-to-html": "^0.7.2",
     "ansi-to-react": "^6.2.6",
-    "better-auth": "^1.6.33",
+    "better-auth": "^1.7.16",
     "better-react-mathjax": "^3.0.2",
     "blurhash": "^2.0.5",
     "canvas-confetti": "^1.9.4",

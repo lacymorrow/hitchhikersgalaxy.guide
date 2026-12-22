@@ -93,3 +93,54 @@ describe("isBlockedSearchTerm", () => {
 		}
 	});
 });
+
+// LAC-10618: the 23 account-sales slugs live in the sitemap on 2026-12-22.
+const ACC6TOP_SLUGS = [
+	"telegram acc6top", "klarna account marketplace purchase acc6top",
+	"kauf eines okcupid -kontos acc6top", "binance assinatura da conta acc6top",
+	"american express acheter le compte acc6top", "beli digital vinted akun acc6top",
+	"depay compra de conta acc6top", "acc6top apple id", "acc6top ig suscripcin de cuenta",
+	"acc6top okx", "acc6top skype", "acc6top gemini", "acc6top deepseek",
+	"googlevoice acc6top", "letstalk acc6top", "lovoo acc6top", "sweetring acc6top",
+	"sugarbook acc6top", "acc6top sugarbook", "acc6top obinei un shaadi cont",
+	"acc6top obtener una cmb cuenta", "beli langganan whatsapp akun acc6top",
+	"acc6top comprar uma conta digital instagram",
+];
+
+describe("account-sales spam (LAC-10618)", () => {
+	it("blocks all 23 campaign slugs, spaced or hyphenated", () => {
+		for (const slug of ACC6TOP_SLUGS) {
+			expect(isBlockedSearchTerm(slug), slug).toBe(true);
+			expect(isBlockedSearchTerm(slug.replace(/ /g, "-")), slug).toBe(true);
+		}
+	});
+
+	it("blocks the campaign token on its own", () => {
+		expect(isBlockedSearchTerm("acc6top")).toBe(true);
+	});
+
+	// Discriminates the shape rule from the token rule: none of these carry acc6top.
+	it("blocks buy/sell-an-account phrasings without the token", () => {
+		for (const term of [
+			"buy instagram account",
+			"comprar cuenta de netflix",
+			"acheter un compte binance",
+			"kauf okcupid konto",
+			"beli akun whatsapp",
+			"binance assinatura da conta",
+			"jual akun",
+		]) {
+			expect(isBlockedSearchTerm(term), term).toBe(true);
+		}
+	});
+
+	it("still allows legitimate brand and account entries", () => {
+		for (const term of [
+			"telegram", "binance", "apple-id", "instagram", "gemini", "okx", "skype",
+			"klarna", "whatsapp", "buy", "account", "bank account", "google account",
+			"create an account", "accounting", "compte rendu", "cuenta", "kontakt",
+		]) {
+			expect(isBlockedSearchTerm(term), term).toBe(false);
+		}
+	});
+});

@@ -139,6 +139,9 @@ describe("account-sales spam (LAC-10618)", () => {
 			"telegram", "binance", "apple-id", "instagram", "gemini", "okx", "skype",
 			"klarna", "whatsapp", "buy", "account", "bank account", "google account",
 			"create an account", "accounting", "compte rendu", "cuenta", "kontakt",
+			// "marketplace" is not a commerce word: a venue name is not a purchase
+			// intent, and the campaign it would have caught carries the token anyway.
+			"facebook marketplace account", "marketplace account",
 		]) {
 			expect(isBlockedSearchTerm(term), term).toBe(false);
 		}

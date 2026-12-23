@@ -223,7 +223,6 @@ const COMMERCE_WORDS = new Set([
 	"buy", "buying", "purchase", "sell", "selling", "comprar", "compra", "comprare",
 	"acheter", "achat", "kauf", "kaufen", "beli", "jual", "obtener", "obinei",
 	"obtineti", "suscripcion", "suscripcin", "assinatura", "abonnement", "langganan",
-	"marketplace",
 ]);
 
 const isAccountSalesTerm = (term: string): boolean => {

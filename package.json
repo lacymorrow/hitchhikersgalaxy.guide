@@ -314,7 +314,7 @@
     "jsdom": "^30.0.1",
     "lighthouse": "^13.4.1",
     "next-sitemap": "^4.2.3",
-    "npm-check-updates": "^19.6.6",
+    "npm-check-updates": "^23.1.0",
     "payload": "^3.92.1",
     "playwright": "^1.63.0",
     "postcss": "8.5.28",

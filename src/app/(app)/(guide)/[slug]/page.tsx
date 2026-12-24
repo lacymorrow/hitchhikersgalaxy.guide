@@ -49,10 +49,11 @@ export async function generateMetadata({
     // and in the sitemap at once; that disagreement is the Ahrefs error this
     // chain's parent, LAC-4156, was opened for.
     //
-    // Read-only on purpose. `findExistingEntry(..., true)` is the exact-match
-    // lookup the page body already makes through `searchGuide`, so this shares
-    // its day-long cache entry rather than adding a query per request, and it
-    // neither generates an entry nor moves `popularity`.
+    // Read-only on purpose: `getIndexabilitySignals` neither generates an entry
+    // nor moves `popularity`. It is deliberately not the page body's lookup,
+    // which is held for a day -- long enough for the sitemap to nominate an
+    // entry that had earned it while this tag still said `noindex`. See the
+    // doc comment on that method for the two staleness windows.
     const noIndex = await guideIsUnnominated(rawSlug, canonicalSlug);
 
     return pageMetadata({
@@ -79,7 +80,7 @@ async function guideIsUnnominated(rawSlug: string, canonicalSlug: string): Promi
     // there is nothing to nominate and no reason to spend a lookup on one.
     if (checkRawShape(rawSlug) || !normalizeSlug(rawSlug)) return true;
 
-    const lookup = await guideService.findExistingEntry(canonicalSlug, true);
+    const lookup = await guideService.getIndexabilitySignals(canonicalSlug);
     if (lookup.status !== "ok") return false;
     return !isIndexableGuideEntry(lookup.data);
 }

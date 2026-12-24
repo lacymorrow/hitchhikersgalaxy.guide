@@ -17,6 +17,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	select: vi.fn(),
+	getIndexabilitySignals: vi.fn(),
 	findExistingEntry: vi.fn(),
 	searchGuide: vi.fn(),
 	getSimilarSearches: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock("@/server/db", () => ({ db: { select: mocks.select } }));
 
 vi.mock("@/server/services/guide-service", () => ({
 	guideService: {
+		getIndexabilitySignals: mocks.getIndexabilitySignals,
 		findExistingEntry: mocks.findExistingEntry,
 		getSimilarSearches: mocks.getSimilarSearches,
 	},
@@ -84,7 +86,7 @@ const rows: Row[] = [
 
 const metadataFor = async (slug: string) => {
 	const entry = rows.find((r) => r.searchTerm === slug) ?? null;
-	mocks.findExistingEntry.mockResolvedValue({ status: "ok", data: entry });
+	mocks.getIndexabilitySignals.mockResolvedValue({ status: "ok", data: entry });
 	return generateMetadata({ params: Promise.resolve({ slug }) });
 };
 
@@ -159,7 +161,7 @@ describe("sitemap membership and the robots directive", () => {
 	});
 
 	it("does not nominate a slug that has no entry yet", async () => {
-		mocks.findExistingEntry.mockResolvedValue({ status: "ok", data: null });
+		mocks.getIndexabilitySignals.mockResolvedValue({ status: "ok", data: null });
 		const metadata = await generateMetadata({
 			params: Promise.resolve({ slug: "never-heard-of-it" }),
 		});
@@ -173,14 +175,39 @@ describe("sitemap membership and the robots directive", () => {
 	 * new route. The page body answers the same outage with a retryable 5xx.
 	 */
 	it("leaves the directive alone when the lookup cannot run", async () => {
-		mocks.findExistingEntry.mockResolvedValue({ status: "unavailable" });
+		mocks.getIndexabilitySignals.mockResolvedValue({ status: "unavailable" });
 		const metadata = await generateMetadata({ params: Promise.resolve({ slug: "tribble" }) });
 		expect(isIndexed(metadata.robots)).toBe(true);
+	});
+
+	it("decides robots from the short-lease signals, not the day-old entry read", async () => {
+		// The entry read is held for a day (`ENTRY_TTL_S`) and nothing calls
+		// `revalidateTag("guide-entries")`, so deciding the robots tag from it let
+		// the sitemap nominate an entry that had earned it while its own page kept
+		// answering `noindex` for up to 24h -- listed and noindex at once, which is
+		// precisely what this ticket exists to make impossible. Pinning the source
+		// here is what stops that being reintroduced.
+		mocks.getIndexabilitySignals.mockResolvedValue({
+			status: "ok",
+			data: { searchTerm: "skibidi-toilet", popularity: 1, categoryId: null, createdAt: NEW },
+		});
+		// A stale day-old copy of the same entry, still at popularity 0.
+		mocks.findExistingEntry.mockResolvedValue({
+			status: "ok",
+			data: { searchTerm: "skibidi-toilet", popularity: 0, categoryId: null, createdAt: NEW },
+		});
+
+		const metadata = await generateMetadata({
+			params: Promise.resolve({ slug: "skibidi-toilet" }),
+		});
+
+		expect(isIndexed(metadata.robots)).toBe(true);
+		expect(mocks.findExistingEntry).not.toHaveBeenCalled();
 	});
 
 	it("spends no lookup on a probe shape", async () => {
 		const metadata = await generateMetadata({ params: Promise.resolve({ slug: "settings.py" }) });
 		expect(metadata.robots).toEqual({ index: false, follow: true });
-		expect(mocks.findExistingEntry).not.toHaveBeenCalled();
+		expect(mocks.getIndexabilitySignals).not.toHaveBeenCalled();
 	});
 });

@@ -56,7 +56,15 @@ export const GUIDE_INDEX_MIN_POPULARITY = 1;
 export interface GuideIndexabilitySignals {
 	searchTerm: string;
 	popularity?: number | null;
-	/** Curated: a human filed this entry under a category. */
+	/**
+	 * Curated: a human filed this entry under a category.
+	 *
+	 * Untested against real data, and say so rather than imply otherwise:
+	 * `category_id` is NULL on all 392 prod rows as of 2026-12-24, so this
+	 * branch carries nothing today. It is kept because it is the signal the
+	 * ruling named for deliberate nomination, and because the alternative is
+	 * adding a column the ruling asked us not to add.
+	 */
 	categoryId?: number | null;
 	createdAt?: Date | null;
 }

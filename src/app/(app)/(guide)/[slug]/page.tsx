@@ -5,6 +5,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { pageMetadata } from "@/config/metadata";
 import { siteConfig } from "@/config/site";
 import { checkRawShape } from "@/lib/guide-gate";
+import { isIndexableGuideEntry } from "@/lib/guide-indexability";
 import { GuideUnavailableError, guideReadOr } from "@/lib/guide-read";
 import { guideEntryArticleJsonLd, guideEntryPath, guideEntrySeo } from "@/lib/seo";
 import { normalizeSlug } from "@/lib/utils";
@@ -39,12 +40,49 @@ export async function generateMetadata({
 
     const { title, description } = guideEntrySeo(capitalizedName);
 
+    // Serving this page and nominating it for indexing are two different
+    // decisions (LAC-10619). The page below still generates an unknown slug and
+    // still answers 200 -- that was settled on LAC-10602 -- but a page that only
+    // exists because something asked for it is not advertised to Google until it
+    // has earned interest or was curated. `isIndexableGuideEntry` is the same
+    // predicate `src/app/sitemap.ts` filters on, so a page cannot be `noindex`
+    // and in the sitemap at once; that disagreement is the Ahrefs error this
+    // chain's parent, LAC-4156, was opened for.
+    //
+    // Read-only on purpose: `getIndexabilitySignals` neither generates an entry
+    // nor moves `popularity`. It is deliberately not the page body's lookup,
+    // which is held for a day -- long enough for the sitemap to nominate an
+    // entry that had earned it while this tag still said `noindex`. See the
+    // doc comment on that method for the two staleness windows.
+    const noIndex = await guideIsUnnominated(rawSlug, canonicalSlug);
+
     return pageMetadata({
         path: guideEntryPath(canonicalSlug),
         title,
         description,
         type: "article",
+        noIndex,
     });
+}
+
+/**
+ * True when this slug must render `noindex, follow`.
+ *
+ * Fails *open* — an entry stays indexable unless we positively know it should
+ * not be. A database that cannot be reached is no evidence that an entry is
+ * unworthy, and answering an outage with `noindex` would de-index every entry
+ * the Guide still holds: LAC-4156 (311 pages noindex, health 91 to 40) by a new
+ * route. The page body answers the same outage with a retryable 5xx, which
+ * Google retries and does not drop.
+ */
+async function guideIsUnnominated(rawSlug: string, canonicalSlug: string): Promise<boolean> {
+    // Probe shapes (`settings.py`, `.env`, `%2e%2e`) 404 in the page body, so
+    // there is nothing to nominate and no reason to spend a lookup on one.
+    if (checkRawShape(rawSlug) || !normalizeSlug(rawSlug)) return true;
+
+    const lookup = await guideService.getIndexabilitySignals(canonicalSlug);
+    if (lookup.status !== "ok") return false;
+    return !isIndexableGuideEntry(lookup.data);
 }
 
 // Continue Exploring section skeleton

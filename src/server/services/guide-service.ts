@@ -47,6 +47,12 @@ const ENTRY_TTL_S = 60 * 60 * 24;
 /** The lists change whenever an entry is created, so they are held for an hour. */
 const LIST_TTL_S = 60 * 60;
 
+/**
+ * Indexability signals move while the prose does not, so they get their own,
+ * much shorter lease. See `getIndexabilitySignals` for why a day is wrong here.
+ */
+const INDEXABILITY_TTL_S = 60 * 5;
+
 // `unstable_cache` stores its value as JSON, so timestamps come back from the
 // cache as ISO strings while the row type still says `Date` -- and callers do
 // call Date methods on them (`formatDistanceToNow(entry.createdAt)`). Revive
@@ -356,6 +362,71 @@ export const guideService = {
 			return { status: "ok", data: existingEntry ?? null } as const;
 		} catch (error) {
 			console.error("[Guide Service] Error in findExistingEntry:", error);
+			return UNAVAILABLE;
+		}
+	},
+
+	/**
+	 * Just the four fields indexability is decided from, on a short lease.
+	 *
+	 * Deliberately NOT `findExistingEntry`. That read is held for a day
+	 * (`ENTRY_TTL_S`) because an entry's prose never changes, and nothing in
+	 * this codebase calls `revalidateTag(GUIDE_ENTRIES_TAG)`, so a day is what
+	 * it means. `popularity` does change: it crosses the nomination threshold
+	 * the moment somebody finds the entry through the search box. Deciding the
+	 * robots tag off the day-old copy let the sitemap nominate an entry while
+	 * its own page still answered `noindex` -- "noindex page in sitemap", the
+	 * Ahrefs error LAC-4156 was opened for and the one thing LAC-10619 exists
+	 * to make impossible.
+	 *
+	 * Two staleness windows remain and they are meant to be read together:
+	 * this lease is 5 minutes, and `/sitemap.xml` is regenerated per deploy.
+	 * So the page converges on `index` within 5 minutes of an entry earning
+	 * it, while the sitemap picks it up at the next deploy. The surviving
+	 * disagreement is "indexable but not yet listed", which is not an error --
+	 * a page may be indexable and absent from the sitemap. The harmful
+	 * direction, listed but `noindex`, is the one this closes.
+	 *
+	 * A miss is cached here, unlike in `findExistingEntry`. A slug with no row
+	 * is not nominated either way, so holding that answer costs nothing and
+	 * saves a query per request on exactly the junk-URL traffic this is for.
+	 */
+	getIndexabilitySignals: async (searchTerm: string | null | undefined) => {
+		const normalizedTerm = normalizeSlug(searchTerm ?? "");
+		if (!normalizedTerm) {
+			return FOUND_NOTHING;
+		}
+
+		if (!db) {
+			return UNAVAILABLE;
+		}
+		const database = db;
+
+		try {
+			const alternativeTerm = normalizedTerm.replace(/-/g, " ");
+			const rows = await unstable_cache(
+				async () =>
+					database
+						.select({
+							searchTerm: guideEntries.searchTerm,
+							popularity: guideEntries.popularity,
+							categoryId: guideEntries.categoryId,
+							createdAt: guideEntries.createdAt,
+						})
+						.from(guideEntries)
+						.where(
+							or(
+								eq(guideEntries.searchTerm, normalizedTerm),
+								eq(guideEntries.searchTerm, alternativeTerm)
+							)
+						)
+						.limit(1),
+				["guide-entry-indexability", normalizedTerm],
+				{ revalidate: INDEXABILITY_TTL_S, tags: [GUIDE_ENTRIES_TAG] }
+			)();
+			return { status: "ok", data: reviveDates(rows[0] ?? null) } as const;
+		} catch (error) {
+			console.error("[Guide Service] Error in getIndexabilitySignals:", error);
 			return UNAVAILABLE;
 		}
 	},

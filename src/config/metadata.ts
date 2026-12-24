@@ -129,6 +129,17 @@ interface PageMetadataProps {
 	description: string;
 	/** Guide entries are articles; everything else is a website. */
 	type?: "website" | "article";
+	/**
+	 * Render `noindex, follow` instead of inheriting the layout's `index,
+	 * follow`. Serving a page and nominating it for indexing are two different
+	 * decisions (LAC-10619); this is the second one.
+	 *
+	 * `follow`, never `nofollow`: internal links out of an unnominated page
+	 * should still carry. The canonical stays self-referencing either way — a
+	 * canonical pointing at a different entry is a false statement to Google
+	 * and was refused on LAC-10602.
+	 */
+	noIndex?: boolean;
 }
 
 /**
@@ -149,6 +160,7 @@ export const pageMetadata = ({
 	title,
 	description,
 	type = "website",
+	noIndex = false,
 }: PageMetadataProps): Metadata => {
 	// One string, used for both the canonical and og:url. That is the actual
 	// guarantee: Next resolves `alternates.canonical` and `openGraph.url`
@@ -164,6 +176,13 @@ export const pageMetadata = ({
 	return {
 		title,
 		description,
+		// One robots tag, not two. Next replaces `robots` wholesale rather than
+		// deep-merging the layout's, so this renders a single directive —
+		// LAC-5888 was two competing robots tags on the same response and cost
+		// ~309 indexed entries. Omitted entirely when the page is indexable, so
+		// those pages keep inheriting the layout's tag and this changes nothing
+		// for them.
+		...(noIndex ? { robots: { index: false, follow: true } } : {}),
 		alternates: { canonical: url },
 		openGraph:
 			type === "article"

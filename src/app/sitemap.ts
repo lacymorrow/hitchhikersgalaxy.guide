@@ -1,7 +1,6 @@
 import type { MetadataRoute } from "next";
 import { siteConfig } from "@/config/site";
-import { isBlockedSearchTerm } from "@/lib/guide-blocklist";
-import { isShadowRouteSegment } from "@/lib/guide-routes";
+import { isIndexableGuideEntry } from "@/lib/guide-indexability";
 import { dedupeGuideEntries, guideEntryPath } from "@/lib/seo";
 import { db } from "@/server/db";
 import { guideEntries } from "@/server/db/schema";
@@ -13,6 +12,12 @@ async function getGuideEntries() {
     const entries = await db.select({
       searchTerm: guideEntries.searchTerm,
       updatedAt: guideEntries.updatedAt,
+      // Indexability signals. `isIndexableGuideEntry` fails closed on a missing
+      // `createdAt`, so dropping one of these from the select shows up as
+      // entries falling out of the sitemap rather than as silent nomination.
+      createdAt: guideEntries.createdAt,
+      popularity: guideEntries.popularity,
+      categoryId: guideEntries.categoryId,
     }).from(guideEntries);
     return entries;
   } catch (error) {
@@ -52,23 +57,21 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   // term, which emitted 38 duplicate sitemap URLs (LAC-3918); dedupe on the
   // normalized term the entry pages canonicalize to.
   //
-  // Three classes of entries get filtered out before we emit them:
-  //   1. Vulnerability-probe terms (mainjs, dumpsql, alfa_data, …) — these
-  //      exist in the DB from pre-blocklist crawls. searchGuide blocks them
-  //      now, so their slug page renders notFound() + robots:noindex. Keeping
-  //      them in the sitemap triggered Ahrefs "Noindex page in sitemap" on
-  //      311 URLs (LAC-4156).
-  //   2. First-segment collisions with static routes (upload, trpc, admin, …)
-  //      — Next.js serves the static route instead of the [slug] page, and
-  //      several of those static routes are intentionally noindex (demo and
-  //      dashboard layouts). Same Ahrefs error, different cause.
-  //   3. Explicit sitemap statics (contact, popular, …) — already listed
-  //      above; stops duplicate URLs for DB rows named after a static page.
+  // Which entries may be nominated is NOT decided here. `isIndexableGuideEntry`
+  // is the one predicate, shared with the slug route's `generateMetadata`
+  // (LAC-10619). Two copies of the rule would drift into "noindex page in
+  // sitemap", the Ahrefs error LAC-4156 was opened for. It covers the
+  // vulnerability-probe terms (mainjs, dumpsql, …) and account-sales spam left
+  // in the table by pre-blocklist crawls, first-segment collisions with static
+  // routes (Next serves the static route, several of which are deliberately
+  // noindex), and entries generated on visit that have not earned or been
+  // curated into nomination.
+  //
+  // One class is still filtered here, because it is about duplicate URLs rather
+  // than about indexability: explicit sitemap statics (contact, popular, …) are
+  // already listed above, so a DB row named after one must not emit it twice.
   const staticUrls = new Set(staticPages.map((page) => page.url));
-  const entries = dedupeGuideEntries(await getGuideEntries()).filter(
-    (entry) =>
-      !isBlockedSearchTerm(entry.searchTerm) && !isShadowRouteSegment(entry.searchTerm),
-  );
+  const entries = dedupeGuideEntries(await getGuideEntries()).filter(isIndexableGuideEntry);
   const entryPages: MetadataRoute.Sitemap = entries
     .map((entry) => ({
       url: `${baseUrl}${guideEntryPath(entry.searchTerm)}`,

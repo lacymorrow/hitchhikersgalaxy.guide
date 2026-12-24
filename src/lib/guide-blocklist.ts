@@ -208,6 +208,34 @@ const ALLOWED_SHORT_TERMS = new Set(["ai", "uk", "us", "tv", "pc", "42"]);
 const isRandomGibberish = (term: string): boolean =>
 	/^[a-z]{8}$/.test(term) && !/[aeiouy]/.test(term);
 
+// Account-sales spam (LAC-10618): a farm of "<brand> acc6top"-style pages was
+// using generate-on-visit as free hosting and the sitemap as its submission
+// pipeline. Brands such as telegram, binance, instagram are real entries, so
+// nothing here keys on a brand. It keys on the campaign token, or on the
+// *purchase-of-an-account* shape: a buy/sell/subscribe word AND an account
+// word in the same term, in any of the campaign's languages.
+const ACCOUNT_SALES_TOKEN = /^acc\d*top$/;
+const ACCOUNT_WORDS = new Set([
+	"account", "accounts", "akun", "cuenta", "cuentas", "conta", "contas",
+	"compte", "comptes", "konto", "kontos", "cont",
+]);
+const COMMERCE_WORDS = new Set([
+	"buy", "buying", "purchase", "sell", "selling", "comprar", "compra", "comprare",
+	"acheter", "achat", "kauf", "kaufen", "beli", "jual", "obtener", "obinei",
+	"obtineti", "suscripcion", "suscripcin", "assinatura", "abonnement", "langganan",
+]);
+
+const isAccountSalesTerm = (term: string): boolean => {
+	const tokens = term
+		.toLowerCase()
+		.normalize("NFD")
+		.replace(/[\u0300-\u036f]/g, "")
+		.split(/[^a-z0-9]+/)
+		.filter(Boolean);
+	if (tokens.some((token) => ACCOUNT_SALES_TOKEN.test(token))) return true;
+	return tokens.some((t) => COMMERCE_WORDS.has(t)) && tokens.some((t) => ACCOUNT_WORDS.has(t));
+};
+
 export const isBlockedSearchTerm = (term: string): boolean => {
 	const lowerTerm = term.toLowerCase();
 
@@ -226,6 +254,10 @@ export const isBlockedSearchTerm = (term: string): boolean => {
 	}
 
 	if (isRandomGibberish(lowerTerm)) {
+		return true;
+	}
+
+	if (isAccountSalesTerm(term)) {
 		return true;
 	}
 
